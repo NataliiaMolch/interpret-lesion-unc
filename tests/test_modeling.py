@@ -23,7 +23,10 @@ from uncs_interp.modeling import (
 from uncs_interp.novelty import NoveltyModel, add_novelty_features
 
 SMALL_GRID = {"elasticnet__alpha": [1e-3, 1e-1], "elasticnet__l1_ratio": [0.5]}
-pytestmark = pytest.mark.filterwarnings("ignore:Feature set")
+pytestmark = [
+    pytest.mark.filterwarnings("ignore:Feature set"),
+    pytest.mark.filterwarnings("ignore:No novelty reference"),
+]
 
 
 @pytest.fixture(scope="module")
@@ -111,6 +114,28 @@ def test_predicting_a_scan_with_few_lesions_uses_the_training_imputer(trained, m
     with pytest.warns(UserWarning, match="from the training set"):
         result = predict_uncertainty(root / "model.joblib", root / "scan.csv", root / "prediction.csv")
     assert result["predicted_uncertainty"].notna().all()
+
+
+def test_novelty_reference(trained, make_table):
+    root, _, _, _ = trained
+    config = TrainConfig(root / "test.csv", root / "n.joblib", n_repeats=1, param_grid=SMALL_GRID)
+    with pytest.warns(UserWarning, match="No novelty reference"):
+        train_elasticnet(config)
+    config.novelty_reference_csv = root / "train.csv"
+    _, expected, _ = train_elasticnet(config)
+
+    # Novelty added beforehand gives the same model, and is then required for prediction.
+    reference, table = pd.read_csv(root / "train.csv"), pd.read_csv(root / "test.csv")
+    add_novelty_features(reference, table).to_csv(root / "with_novelty.csv", index=False)
+    config = TrainConfig(root / "with_novelty.csv", root / "p.joblib", n_repeats=1, param_grid=SMALL_GRID)
+    artifact, importances, _ = train_elasticnet(config)
+    assert artifact["novelty"] is None
+    merged = importances.merge(expected, on="Feature")
+    assert len(merged) == len(expected) and np.allclose(merged["Importance_x"], merged["Importance_y"], atol=1e-6)
+    result = predict_uncertainty(root / "p.joblib", root / "with_novelty.csv", root / "prediction.csv")
+    assert result["predicted_uncertainty"].notna().all()
+    with pytest.raises(ValueError, match="Mahalanobis"):
+        predict_uncertainty(root / "p.joblib", root / "test.csv", root / "prediction.csv")
 
 
 def test_random_forest_and_ols(trained):

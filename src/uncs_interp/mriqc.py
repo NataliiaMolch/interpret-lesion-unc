@@ -40,7 +40,7 @@ def mriqc_docker_command(bids_dir: Path, output_dir: Path, participant_label: st
 def select_mriqc_features(input_csv: Path, output_csv: Path) -> pd.DataFrame:
     """Keep the MRIQC IQMs used by the uncertainty analysis."""
 
-    table = pd.read_csv(input_csv, sep=None, engine="python", dtype={"case_id": str})
+    table = pd.read_csv(input_csv, sep=None, engine="python", dtype={"case_id": str, "filename": str, "bids_name": str})
     id_columns = [column for column in ("case_id", "filename", "bids_name") if column in table.columns]
     selected = [column for column in SELECTED_MRIQC_FEATURES if column in table.columns]
     result = table[id_columns + selected].copy()

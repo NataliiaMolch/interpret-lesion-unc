@@ -1,11 +1,14 @@
 import nibabel as nib
 import numpy as np
+import pandas as pd
 import pytest
 
 from uncs_interp.feature_selection import feature_group, novelty_input_features, select_features
+from uncs_interp.features import _load_mriqc
 from uncs_interp.io import load_member_probabilities
 from uncs_interp.location import gm_overlap_table
 from uncs_interp.metadata import load_metadata
+from uncs_interp.mriqc import SELECTED_MRIQC_FEATURES, select_mriqc_features
 from uncs_interp.radiomics import normalized_sitk_image
 
 
@@ -102,3 +105,12 @@ def test_metadata_always_has_both_sex_columns(tmp_path):
     rows = load_metadata(path)
     assert rows["001"]["metadata Sex_f"] == 0 and rows["001"]["metadata Sex_m"] == 1
     assert np.isnan(rows["001"]["metadata Disease_duration"])
+
+
+@pytest.mark.parametrize("column", ["bids_name", "case_id"])
+def test_mriqc_selection(tmp_path, column):
+    table = pd.DataFrame({column: ["001", "002"], **{name: [0.1, 0.2] for name in SELECTED_MRIQC_FEATURES}})
+    table.assign(other=1).to_csv(tmp_path / "group.tsv", sep="\t", index=False)
+    select_mriqc_features(tmp_path / "group.tsv", tmp_path / "selected.csv")
+    rows = _load_mriqc(tmp_path / "selected.csv")
+    assert set(rows) == {"001", "002"} and rows["002"]["cjv"] == 0.2

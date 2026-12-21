@@ -362,7 +362,12 @@ def _features_and_novelty(table: pd.DataFrame, config: TrainConfig) -> tuple[lis
         return select_features(table.columns, config.feature_set, config.atlas_names), None
 
     if config.novelty_reference_csv is None:
-        print("No --novelty-reference-csv given: novelty is computed relative to the training table.")
+        warnings.warn(
+            "No novelty reference given: novelty is computed relative to the table the explainer is fitted on. "
+            "This is only correct if that table is the training set of the segmentation model. "
+            "Otherwise pass --novelty-reference-csv.",
+            stacklevel=2,
+        )
         reference = table
     else:
         reference = read_feature_table(config.novelty_reference_csv)

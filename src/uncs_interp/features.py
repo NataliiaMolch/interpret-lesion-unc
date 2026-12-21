@@ -259,7 +259,7 @@ def _transform_path(case_id: str, config: FeatureExtractionConfig) -> Path:
 def _load_mriqc(path: Path | None) -> dict[str, dict[str, float]]:
     if path is None:
         return {}
-    table = pd.read_csv(path, sep=None, engine="python", dtype={"case_id": str})
+    table = pd.read_csv(path, sep=None, engine="python", dtype={"case_id": str, "filename": str, "bids_name": str})
     if "case_id" not in table.columns:
         if "filename" in table.columns:
             table["case_id"] = table["filename"].astype(str).str.replace(".nii.gz", "", regex=False)
