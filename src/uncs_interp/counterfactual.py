@@ -1,4 +1,7 @@
-"""Counterfactual explanations for ElasticNet uncertainty models."""
+"""Counterfactual explanations for linear uncertainty models.
+
+These explanations are an addition of this toolkit and are not part of the paper.
+"""
 
 from __future__ import annotations
 
@@ -6,10 +9,10 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
-from .modeling import load_model
+from .io import read_feature_table
+from .modeling import ensemble_predict, load_model, original_space_coefficients, prepare_features
 
 
 DEFAULT_IMMUTABLE_PATTERNS = (
@@ -33,15 +36,16 @@ class CounterfactualConfig:
 
 
 def explain_counterfactuals(config: CounterfactualConfig) -> pd.DataFrame:
-    """Explain how features would need to change to reach target uncertainty."""
+    """Explain how features would need to change to reach target uncertainty.
+
+    Uses the average prediction and the average coefficients of all trained seeds.
+    """
 
     artifact = load_model(config.model_path)
-    pipeline = artifact["pipeline"]
-    feature_columns = artifact["feature_columns"]
-    table = pd.read_csv(config.features_csv)
-    x = table[feature_columns].copy()
-    predictions = pipeline.predict(x)
-    coefficient_table = _original_space_coefficients(pipeline, feature_columns)
+    table = read_feature_table(config.features_csv)
+    x = prepare_features(artifact, table)
+    predictions = ensemble_predict(artifact, x)
+    coefficient_table = mean_original_space_coefficients(artifact)
     mutable = [
         row
         for row in coefficient_table.to_dict("records")
@@ -50,6 +54,8 @@ def explain_counterfactuals(config: CounterfactualConfig) -> pd.DataFrame:
 
     rows = []
     for index, prediction in enumerate(predictions):
+        if pd.isna(prediction):
+            continue
         desired_delta = config.target_uncertainty - prediction
         identifiers = {
             column: table.iloc[index][column]
@@ -68,6 +74,7 @@ def explain_counterfactuals(config: CounterfactualConfig) -> pd.DataFrame:
                     "target_uncertainty": config.target_uncertainty,
                     "feature": feature,
                     "current_value": current_value,
+                    "current_value_imputed": feature in table.columns and bool(pd.isna(table.iloc[index][feature])),
                     "required_value": current_value + required_change,
                     "required_change": required_change,
                     "direction": "increase" if required_change > 0 else "decrease",
@@ -90,16 +97,13 @@ def explain_counterfactuals(config: CounterfactualConfig) -> pd.DataFrame:
     return result
 
 
-def _original_space_coefficients(pipeline, feature_columns: list[str]) -> pd.DataFrame:
-    """Map ElasticNet coefficients back to the pre-scaled feature names."""
+def mean_original_space_coefficients(artifact: dict) -> pd.DataFrame:
+    """Average the unscaled-feature coefficients over the models of all seeds."""
 
-    after_variance = np.asarray(feature_columns)[pipeline.named_steps["variance"].get_support()]
-    selected_mask = pipeline.named_steps["selector"].get_support()
-    selected = after_variance[selected_mask]
-    scaled_coefficients = pipeline.named_steps["elasticnet"].coef_
-    scale_after_variance = pipeline.named_steps["scaler"].scale_[selected_mask]
-    original_coefficients = scaled_coefficients / scale_after_variance
-    return pd.DataFrame({"Feature": selected, "coefficient": original_coefficients})
+    columns = artifact["feature_columns"]
+    per_seed = [original_space_coefficients(pipeline, columns) for pipeline in artifact["pipelines"]]
+    mean = pd.concat(per_seed, axis=1).mean(axis=1)
+    return pd.DataFrame({"Feature": columns, "coefficient": mean.to_numpy()})
 
 
 def _is_immutable(feature: str, patterns: tuple[str, ...]) -> bool:

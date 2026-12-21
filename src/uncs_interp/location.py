@@ -12,7 +12,22 @@ import nibabel as nib
 import numpy as np
 import pandas as pd
 
+from .feature_selection import GM_FEATURE
 from .segmentation import labels_without_background
+
+
+# FreeSurfer/SynthSeg labels of cortical and deep gray matter (left, right).
+GRAY_MATTER_LABELS = (
+    3, 42,  # cerebral cortex
+    8, 47,  # cerebellum cortex
+    10, 49,  # thalamus
+    11, 50,  # caudate
+    12, 51,  # putamen
+    13, 52,  # pallidum
+    17, 53,  # hippocampus
+    18, 54,  # amygdala
+    26, 58,  # accumbens area
+)  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -81,6 +96,24 @@ def load_atlases(config_path: Path | None) -> list[Atlas]:
             )
         )
     return atlases
+
+
+def gm_overlap_table(label_image: np.ndarray, synthseg_path: Path) -> pd.DataFrame:
+    """Compute the fraction of each lesion inside SynthSeg gray matter, in native space.
+
+    The SynthSeg segmentation must be on the voxel grid of the lesion mask.
+    """
+
+    segmentation = np.asarray(nib.load(str(synthseg_path)).dataobj)
+    if segmentation.shape != label_image.shape:
+        raise ValueError(
+            f"SynthSeg segmentation {synthseg_path} has shape {segmentation.shape} but the lesion mask has shape "
+            f"{label_image.shape}. Resample it to the native image grid with nearest-neighbor interpolation."
+        )
+    gray_matter = np.isin(segmentation, GRAY_MATTER_LABELS)
+    lesion_labels = labels_without_background(label_image).astype(int)
+    overlap = [float(gray_matter[label_image == label].mean()) for label in lesion_labels]
+    return pd.DataFrame({"lesion label": lesion_labels, GM_FEATURE: overlap})
 
 
 def apply_transform_to_mni(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 
 import numpy as np
+from scipy import ndimage
 
 from .segmentation import iou, iou_adjusted, labels_without_background
 
@@ -78,9 +79,9 @@ def single_lesion_uncertainty(
     row: dict[str, float] = {"lesion label": int(lesion_label)}
     for dilation in range(n_dilation + 1):
         if dilation > 0:
-            from scipy import ndimage
-
-            component = ndimage.binary_dilation(component, iterations=1)
+            component = ndimage.binary_dilation(
+                component, structure=ndimage.generate_binary_structure(3, 3), iterations=1
+            )
         suffix = "" if dilation == 0 else f"__{dilation}"
         row.update(_single_scale_features(component, ensemble_labels, member_labels, member_probabilities, voxel_maps, gt_labels, epsilon, suffix))
     return row

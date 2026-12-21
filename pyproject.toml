@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "uncs-interp"
 version = "0.1.0"
-description = "Lesion-wise uncertainty feature extraction, ElasticNet interpretability, and counterfactual explanations for nnU-Net probability maps."
+description = "Lesion-wise uncertainty feature extraction, regression-based interpretability, and counterfactual explanations for nnU-Net probability maps."
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
@@ -18,7 +18,7 @@ dependencies = [
   "nibabel>=4.0",
   "numpy>=1.23",
   "pandas>=1.4",
-  "scikit-learn>=1.1",
+  "scikit-learn>=1.6",
   "scipy>=1.9",
   "seaborn>=0.11",
   "SimpleITK>=2.1",
@@ -39,3 +39,7 @@ where = ["src"]
 [tool.ruff]
 line-length = 100
 target-version = "py39"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

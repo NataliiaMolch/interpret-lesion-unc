@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
+from .feature_selection import GM_FEATURE
 from .io import (
     channel_names,
     discover_images,
@@ -19,9 +21,11 @@ from .io import (
 from .location import (
     apply_transform_to_mni,
     atlas_feature_table,
+    gm_overlap_table,
     load_atlases,
     register_to_mni_affine,
 )
+from .metadata import METADATA_FEATURES, load_metadata
 from .radiomics import lesion_radiomics_table, patient_radiomics_row
 from .segmentation import (
     LesionDetectionConfig,
@@ -55,6 +59,10 @@ class FeatureExtractionConfig:
     mriqc_csv: Path | None = None
     skip_radiomics: bool = False
     n_dilation: int = 0
+    npz_axis_order: str = "zyx"
+    synthseg_dir: Path | None = None
+    synthseg_pattern: str = "{case_id}_synthseg.nii.gz"
+    metadata_csv: Path | None = None
 
 
 def parse_thresholds(path: Path | None, n_members: int, default: float = 0.5) -> list[float]:
@@ -92,6 +100,7 @@ def extract_features(config: FeatureExtractionConfig) -> pd.DataFrame:
     thresholds = config.member_thresholds or [0.5] * len(config.predictions)
     atlases = load_atlases(config.atlas_config)
     mriqc = _load_mriqc(config.mriqc_csv)
+    metadata = load_metadata(config.metadata_csv)
     all_rows: list[pd.DataFrame] = []
 
     for case_id, image_channels in cases.items():
@@ -100,7 +109,13 @@ def extract_features(config: FeatureExtractionConfig) -> pd.DataFrame:
         image_names = channel_names(config.dataset_dir, sorted(image_channels))
         modality_paths = {image_names[channel]: path for channel, path in image_channels.items()}
 
-        member_probabilities = load_member_probabilities(config.predictions, case_id, config.class_index)
+        member_probabilities = load_member_probabilities(
+            config.predictions,
+            case_id,
+            config.class_index,
+            npz_axis_order=config.npz_axis_order,
+            reference_shape=reference_data.shape,
+        )
         ensemble_probability = member_probabilities.mean(axis=0)
         ensemble_mask = threshold_probability(
             ensemble_probability,
@@ -141,6 +156,12 @@ def extract_features(config: FeatureExtractionConfig) -> pd.DataFrame:
         if case_id in mriqc:
             for key, value in mriqc[case_id].items():
                 rows[f"mriqc {key}"] = value
+        if config.metadata_csv is not None:
+            if case_id not in metadata:
+                warnings.warn(f"No metadata for {case_id}: demographics are left missing.", stacklevel=2)
+            values = metadata.get(case_id, {})
+            for name in METADATA_FEATURES:
+                rows[name] = values.get(name, np.nan)
         all_rows.append(rows)
         del reference_data
 
@@ -194,6 +215,14 @@ def _case_feature_table(
             lesion_rad[key] = value
         frames.append(lesion_rad)
 
+    if config.synthseg_dir is not None:
+        synthseg_path = config.synthseg_dir / config.synthseg_pattern.format(case_id=case_id)
+        if synthseg_path.exists():
+            frames.append(gm_overlap_table(ensemble_labels, synthseg_path))
+        else:
+            warnings.warn(f"No SynthSeg segmentation {synthseg_path}: GM overlap is left missing.", stacklevel=2)
+            frames.append(pd.DataFrame({"lesion label": quality_df["lesion label"], GM_FEATURE: np.nan}))
+
     if atlases:
         labels_for_location = ensemble_labels
         if config.fixed_mni is not None:
@@ -230,7 +259,7 @@ def _transform_path(case_id: str, config: FeatureExtractionConfig) -> Path:
 def _load_mriqc(path: Path | None) -> dict[str, dict[str, float]]:
     if path is None:
         return {}
-    table = pd.read_csv(path, sep=None, engine="python")
+    table = pd.read_csv(path, sep=None, engine="python", dtype={"case_id": str, "filename": str, "bids_name": str})
     if "case_id" not in table.columns:
         if "filename" in table.columns:
             table["case_id"] = table["filename"].astype(str).str.replace(".nii.gz", "", regex=False)
