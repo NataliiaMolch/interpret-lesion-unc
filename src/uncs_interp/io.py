@@ -8,9 +8,17 @@ from pathlib import Path
 
 import nibabel as nib
 import numpy as np
+import pandas as pd
 
 
 NIFTI_SUFFIXES = (".nii.gz", ".nii")
+NPZ_AXIS_ORDERS = ("zyx", "xyz")
+
+
+def read_feature_table(path: Path) -> pd.DataFrame:
+    """Read a feature CSV, keeping identifiers such as ``001`` as text."""
+
+    return pd.read_csv(path, dtype={"case_id": str, "filename": str, "patient_id": str})
 
 
 def strip_nii_suffix(path: Path) -> str:
@@ -80,8 +88,20 @@ def load_nifti(path: Path) -> tuple[np.ndarray, nib.Nifti1Image]:
     return image.get_fdata(), image
 
 
-def load_probability(path: Path, class_index: int = 1) -> tuple[np.ndarray, nib.Nifti1Image | None]:
-    """Load a lesion-class probability map from nnU-Net ``.npz`` or NIfTI output."""
+def load_probability(
+    path: Path,
+    class_index: int = 1,
+    npz_axis_order: str = "zyx",
+) -> tuple[np.ndarray, nib.Nifti1Image | None]:
+    """Load a lesion-class probability map in x, y, z order.
+
+    nnU-Net v2 stores ``.npz`` probabilities as ``(class, z, y, x)``, while images
+    are loaded as x, y, z. ``.npz`` arrays are therefore transposed unless
+    ``npz_axis_order`` is ``"xyz"``. NIfTI maps are never transposed.
+    """
+
+    if npz_axis_order not in NPZ_AXIS_ORDERS:
+        raise ValueError(f"Unknown axis order '{npz_axis_order}'. Choose from {NPZ_AXIS_ORDERS}.")
 
     if path.suffix == ".npz":
         data = np.load(path, allow_pickle=True)
@@ -97,6 +117,8 @@ def load_probability(path: Path, class_index: int = 1) -> tuple[np.ndarray, nib.
             values = values[class_index]
         if values.ndim != 3:
             raise ValueError(f"Expected a 3D probability map in {path}, got shape {values.shape}.")
+        if npz_axis_order == "zyx":
+            values = values.transpose(2, 1, 0)
         return np.asarray(values, dtype=np.float32), None
 
     values, image = load_nifti(path)
@@ -123,17 +145,56 @@ def load_member_probabilities(
     member_dirs: list[Path],
     case_id: str,
     class_index: int = 1,
+    npz_axis_order: str = "zyx",
+    reference_shape: tuple[int, ...] | None = None,
 ) -> np.ndarray:
-    """Load all member probability maps for one case."""
+    """Load all member probability maps for one case in x, y, z order.
+
+    Maps are checked against ``reference_shape``, the shape of the image. If
+    nnU-Net's exported segmentation is stored next to an ``.npz`` file, it is
+    also used to detect a wrong axis order, which a shape check cannot reveal
+    when dimensions are equal.
+    """
 
     probabilities = []
     for member_dir in member_dirs:
-        probability, _ = load_probability(prediction_path(member_dir, case_id), class_index=class_index)
+        path = prediction_path(member_dir, case_id)
+        probability, _ = load_probability(path, class_index=class_index, npz_axis_order=npz_axis_order)
+        if reference_shape is not None and probability.shape != tuple(reference_shape):
+            hint = " Check --npz-axis-order." if probability.shape[::-1] == tuple(reference_shape) else ""
+            raise ValueError(
+                f"Prediction {path} has shape {probability.shape} but the image has shape "
+                f"{tuple(reference_shape)}.{hint}"
+            )
+        if path.suffix == ".npz":
+            _check_exported_segmentation(probability, path, class_index)
         probabilities.append(probability)
     shapes = {probability.shape for probability in probabilities}
     if len(shapes) != 1:
         raise ValueError(f"Prediction shapes differ for {case_id}: {sorted(shapes)}")
     return np.stack(probabilities, axis=0)
+
+
+def _check_exported_segmentation(probability: np.ndarray, npz_path: Path, class_index: int) -> None:
+    """Raise if the exported segmentation matches the probability map better after swapping x and z."""
+
+    candidates = [npz_path.with_suffix(suffix) for suffix in NIFTI_SUFFIXES]
+    exported_path = next((path for path in candidates if path.exists()), None)
+    if exported_path is None:
+        return
+    exported = np.asarray(nib.load(str(exported_path)).dataobj)
+    if exported.shape != probability.shape or not np.all(exported == np.round(exported)):
+        return
+    exported = exported == class_index
+    predicted = probability >= 0.5
+    swapped = predicted.transpose(2, 1, 0)
+    if swapped.shape != exported.shape:
+        return
+    if np.logical_and(swapped, exported).sum() > np.logical_and(predicted, exported).sum():
+        raise ValueError(
+            f"{npz_path} matches the segmentation {exported_path} better with its x and z axes swapped. "
+            "Check --npz-axis-order."
+        )
 
 
 def save_like(reference: nib.Nifti1Image, values: np.ndarray, output_path: Path) -> None:

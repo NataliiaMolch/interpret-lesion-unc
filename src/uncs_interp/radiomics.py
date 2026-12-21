@@ -14,7 +14,11 @@ from .segmentation import labels_without_background
 
 
 def normalized_sitk_image(path: Path):
-    """Load and z-score normalize non-zero voxels in an image."""
+    """Load an image and scale its intensities as ``(image - mean) / mean``.
+
+    The mean is taken over non-zero voxels. This is not a z-score: intensities
+    are divided by the mean, not by the standard deviation, as in the paper.
+    """
 
     import SimpleITK as sitk
 
@@ -23,8 +27,9 @@ def normalized_sitk_image(path: Path):
     non_zero = values[values != 0]
     if non_zero.size:
         mean = float(non_zero.mean())
-        std = float(non_zero.std()) or 1.0
-        image = (image - mean) / std
+        if mean == 0:
+            raise ValueError(f"Cannot scale {path}: the mean of its non-zero voxels is zero.")
+        image = (image - mean) / mean
     return image
 
 
